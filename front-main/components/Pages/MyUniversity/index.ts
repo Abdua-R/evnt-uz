@@ -1,0 +1,1 @@
+export { MyUniversity } from './MyUniversity';

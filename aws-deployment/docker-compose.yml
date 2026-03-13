@@ -1,0 +1,129 @@
+version: '3.8'
+
+# ============================================================================
+# EvntHub - Docker Compose Configuration for AWS EC2
+# ============================================================================
+# Optimized for t3.small (2 vCPUs, 2 GB RAM)
+#
+# Services:
+# - PostgreSQL database (can migrate to RDS later)
+# - FastAPI backend
+# - React frontend (Nginx)
+#
+# Total RAM usage: ~800 MB (leaves buffer for system)
+# ============================================================================
+
+services:
+  # ==========================================================================
+  # DATABASE
+  # ==========================================================================
+  postgres:
+    image: postgres:15-alpine
+    container_name: evnthub-postgres
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-evnthub}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB:-evnthub_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - evnthub-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-evnthub} -d ${POSTGRES_DB:-evnthub_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 128M
+
+  # ==========================================================================
+  # BACKEND (FastAPI)
+  # ==========================================================================
+  backend:
+    build:
+      context: ../backend
+      dockerfile: ../aws-deployment/Dockerfile.backend
+    image: evnthub-backend:latest
+    container_name: evnthub-backend
+    ports:
+      - "8000:8000"
+    environment:
+      # Database - change to RDS URL when migrating
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-evnthub}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-evnthub_db}
+      # Security
+      - SECRET_KEY=${SECRET_KEY}
+      - BACKEND_CORS_ORIGINS=${BACKEND_CORS_ORIGINS:-["http://localhost:3000"]}
+      # Google OAuth
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
+      # Server config
+      - ENVIRONMENT=production
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - evnthub-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
+
+  # ==========================================================================
+  # FRONTEND (React + Nginx)
+  # ==========================================================================
+  frontend:
+    build:
+      context: ../front-main
+      dockerfile: ../aws-deployment/Dockerfile.frontend
+      args:
+        - VITE_API_BASE_URL=${VITE_API_BASE_URL:-http://localhost:8000/api}
+    image: evnthub-frontend:latest
+    container_name: evnthub-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - evnthub-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+        reservations:
+          memory: 64M
+
+# =============================================================================
+# VOLUMES
+# =============================================================================
+volumes:
+  postgres_data:
+    driver: local
+
+# =============================================================================
+# NETWORK
+# =============================================================================
+networks:
+  evnthub-network:
+    name: evnthub-network
+    driver: bridge
